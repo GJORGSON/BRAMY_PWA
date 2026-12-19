@@ -96,7 +96,7 @@
       if (client) client.end();
       setStatus('warn', 'Łączenie...');
 
-      client = mqtt.connect(`wss://${host}:8884/mqtt`, {
+      client = mqtt.connect(`wss://${host}:8084/mqtt`, {
         username, password, clean: true, reconnectPeriod: 3000
       });
 
