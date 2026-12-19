@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#121212">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Brama Smart</title>
+  <link rel="manifest" href="manifest.json">
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: #121212; color: #fff; display: flex; flex-direction: column; min-height: 100vh; padding: 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
+    .status { font-size: 14px; padding: 6px 12px; border-radius: 20px; background: #262626; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
+    .dot.ok { background: #22c55e; }
+    .dot.warn { background: #eab308; }
+    .settings-btn { background: none; border: none; color: #9ca3af; font-size: 24px; cursor: pointer; }
+    .controls { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 24px; }
+    .gate-btn {
+      background: #1f2937; color: #fff; border: 2px solid #374151; border-radius: 24px;
+      padding: 36px 20px; font-size: 22px; font-weight: 600; cursor: pointer;
+      transition: transform 0.1s, background 0.2s, border-color 0.2s;
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .gate-btn:active { transform: scale(0.97); background: #2563eb; border-color: #3b82f6; }
+    .gate-btn span { font-size: 13px; font-weight: 400; color: #9ca3af; }
+    #log { text-align: center; font-size: 13px; color: #9ca3af; min-height: 20px; margin-top: 20px; }
+    
+    /* Panel ustawień */
+    #modal {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85);
+      align-items: center; justify-content: center; padding: 20px;
+    }
+    .modal-box { background: #1e1e1e; padding: 24px; border-radius: 16px; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
+    .modal-box h3 { margin: 0 0 8px 0; }
+    .modal-box input { padding: 12px; border-radius: 8px; border: 1px solid #333; background: #121212; color: #fff; font-size: 15px; }
+    .modal-box button { padding: 12px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="status"><div id="dot" class="dot"></div><span id="statusText">Rozłączono</span></div>
+    <button class="settings-btn" onclick="openSettings()">⚙️</button>
+  </header>
+
+  <main class="controls">
+    <button class="gate-btn" onclick="sendCmd('brama1')">
+      🚗 Brama 1
+      <span>Kliknij, aby otworzyć / zamknąć</span>
+    </button>
+    <button class="gate-btn" onclick="sendCmd('brama2')">
+      🏠 Brama 2 (Garaż)
+      <span>Kliknij, aby otworzyć / zamknąć</span>
+    </button>
+  </main>
+
+  <div id="log"></div>
+
+  <div id="modal">
+    <div class="modal-box">
+      <h3>Konfiguracja HiveMQ</h3>
+      <input id="cfgHost" placeholder="Cluster URL (np. xxx.s1.eu.hivemq.cloud)">
+      <input id="cfgUser" placeholder="Username (np. brama_admin)">
+      <input id="cfgPass" type="password" placeholder="Hasło">
+      <button onclick="saveSettings()">Zapisz i połącz</button>
+    </div>
+  </div>
+
+  <script>
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+
+    let client = null;
+    const dot = document.getElementById('dot');
+    const statusText = document.getElementById('statusText');
+    const logEl = document.getElementById('log');
+
+    function setStatus(state, text) {
+      dot.className = 'dot ' + state;
+      statusText.textContent = text;
+    }
+
+    function connectMQTT() {
+      const host = localStorage.getItem('mqtt_host');
+      const username = localStorage.getItem('mqtt_user');
+      const password = localStorage.getItem('mqtt_pass');
+
+      if (!host || !username || !password) {
+        openSettings();
+        return;
+      }
+
+      if (client) client.end();
+      setStatus('warn', 'Łączenie...');
+
+      client = mqtt.connect(`wss://${host}:8884/mqtt`, {
+        username, password, clean: true, reconnectPeriod: 3000
+      });
+
+      client.on('connect', () => {
+        setStatus('warn', 'Broker OK (czekam na ESP32)');
+        client.subscribe('dom/brama/status');
+      });
+
+      client.on('message', (topic, message) => {
+        const msg = message.toString();
+        if (msg === 'ONLINE') setStatus('ok', 'ESP32 Online');
+        else if (msg === 'OFFLINE') setStatus('', 'ESP32 Offline');
+        else if (msg.startsWith('OK:')) {
+          logEl.textContent = `Potwierdzono: ${msg.replace('OK:', '')} (${new Date().toLocaleTimeString()})`;
+        }
+      });
+
+      client.on('error', () => setStatus('', 'Błąd logowania'));
+      client.on('close', () => setStatus('', 'Rozłączono'));
+    }
+
+    function sendCmd(cmd) {
+      if (!client || !client.connected) {
+        logEl.textContent = 'Brak połączenia z brokerem!';
+        return;
+      }
+      client.publish('dom/brama/cmd', cmd);
+      logEl.textContent = `Wysłano sygnał: ${cmd}...`;
+      if (navigator.vibrate) navigator.vibrate(50);
+    }
+
+    function openSettings() {
+      document.getElementById('cfgHost').value = localStorage.getItem('mqtt_host') || '';
+      document.getElementById('cfgUser').value = localStorage.getItem('mqtt_user') || '';
+      document.getElementById('cfgPass').value = localStorage.getItem('mqtt_pass') || '';
+      document.getElementById('modal').style.display = 'flex';
+    }
+
+    function saveSettings() {
+      localStorage.setItem('mqtt_host', document.getElementById('cfgHost').value.trim());
+      localStorage.setItem('mqtt_user', document.getElementById('cfgUser').value.trim());
+      localStorage.setItem('mqtt_pass', document.getElementById('cfgPass').value);
+      document.getElementById('modal').style.display = 'none';
+      connectMQTT();
+    }
+
+    connectMQTT();
+  </script>
+</body>
+</html>
